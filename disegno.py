@@ -9,7 +9,7 @@ import matplotlib.pyplot as plt
 from matplotlib.colors import BoundaryNorm, ListedColormap, LightSource
 from matplotlib.path import Path
 from matplotlib.patches import FancyBboxPatch
-from scipy.ndimage import map_coordinates
+from scipy.ndimage import map_coordinates, gaussian_filter
 from PIL import Image
 from carte import GLON, GLAT, LON0, LON1, LAT0, LAT1, NX, NY, QUI, rilievo
 plt.rcParams["font.family"] = ["Inter", "DejaVu Sans"]
@@ -105,7 +105,7 @@ def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file
     if Z["bordo"]:
         for l in B["bordi"]["regione"]: ax.plot(*np.array(l).T, color="white", lw=1.8)
     if limite is not None:
-        q = np.ma.masked_where(~terra, map_coordinates(limite, B["ij"], order=1, mode="nearest"))
+        q = np.ma.masked_where(~terra, gaussian_filter(map_coordinates(limite, B["ij"], order=1, mode="nearest"), 9 if Z["bordo"] else 5))   # linea pulita, senza frastagli
         if q.max() > 1 > q.min(): ax.contour(np.linspace(X0, X1, 1080), np.linspace(Y0, Y1, Z["alt"]), q, [1], colors="white", linewidths=1.9, linestyles="dashed")
     for n, la, lo, s, *dy in Z["luoghi"]:
         v = valore(dato, la, lo); vt = f"{v:.0f}%" if unita == "%" else f"<{num(liv[0])}" if 0.05 <= v < liv[0] else uno(v) if liv[0] < 1 else f"{v:.0f}"
@@ -135,6 +135,7 @@ def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file
     # 256 colori per file leggeri: quelli della legenda, del testo e del fondo sono garantiti, gli altri si adattano
     rgb = lambda c: tuple(int(c[i:i+2], 16) for i in (1, 3, 5)); fissi = [rgb(c) for c in dict.fromkeys(list(col)+[NAVY, CARTA, ARANCIO, TESTO, TENUE])]
     pal = im.quantize(256-len(fissi)).getpalette()[:3*(256-len(fissi))]; p = Image.new("P", (1, 1)); p.putpalette([x for c in fissi for x in c]+pal)
+    im.save(file[:-4]+".webp", quality=82, method=4)      # versione leggera per il sito; il PNG resta per i social
     im.quantize(palette=p, dither=Image.Dither.NONE).save(file, optimize=True)
 
 LAV = {}
@@ -170,6 +171,7 @@ def scrivi(R, corse, ini, ore, uscita, demo=False):
             v["totali"][b] = {c: dict(media=round(valore(T[c]["media"], a, o), 1), basso=round(valore(T[c]["basso"], a, o), 1), alto=round(valore(T[c]["alto"], a, o), 1), prob={s: round(valore(p, a, o)) for s, p in T[c]["prob"].items()},
                                       modelli={m: round(valore(x[c], a, o), 1) for m, x in T["per_modello"].items()}) for c in CARTE}
         luoghi.append(v)
-    ind = dict(inizio=ini.isoformat(), ore=ore, dimostrativo=demo, rete=R["rete"], geografia_da_controllare=male, corse={k: v.isoformat() for k, v in corse.items()}, carte=elenco)
+    import datetime as dt
+    ind = dict(generato=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), inizio=ini.isoformat(), ore=ore, dimostrativo=demo, rete=R["rete"], geografia_da_controllare=male, corse={k: v.isoformat() for k, v in corse.items()}, carte=elenco)
     json.dump(dict(ind, luoghi=luoghi), open(f"{uscita}/valori.json", "w"), ensure_ascii=False); open(f"{uscita}/indice.js", "w").write("window.CARTE="+json.dumps(ind, ensure_ascii=False)+";")
     shutil.copy(os.path.join(QUI, "visore.html"), uscita); print(len(elenco), "carte scritte in", uscita)
