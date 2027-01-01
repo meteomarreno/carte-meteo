@@ -1,0 +1,30 @@
+name: Carte meteo
+on:
+  workflow_dispatch:
+    inputs:
+      inizio: {description: "Inizio in UTC, es. 2027-01-02T03:00 (lascia vuoto per partire da adesso)", required: false}
+      ore: {description: "Ore di accumulo", default: "72"}
+  schedule:
+    - cron: "40 */3 * * *"
+permissions: {contents: read}
+concurrency: carte
+jobs:
+  carte:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: {python-version: "3.12", cache: pip}
+      - run: sudo apt-get install -y fonts-inter || true
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v6
+        with: {path: "dati/rilievo-*.npy", key: "rilievo-${{ hashFiles('carte.py', 'disegno.py') }}"}
+      - run: python carte.py --inizio "$INIZIO" --ore "$ORE"
+        env:
+          INIZIO: ${{ inputs.inizio }}
+          ORE: ${{ inputs.ore || '72' }}
+      - if: always()
+        run: ls -la uscita | head -5 || true
+      - uses: actions/upload-artifact@v7
+        with: {name: carte-meteo, path: uscita, retention-days: 7}
