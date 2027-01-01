@@ -1,0 +1,20 @@
+<!DOCTYPE html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Carte MeteoMarreno</title>
+<style>*{box-sizing:border-box}body{margin:0;background:#071520;color:#f3f7fa;font:16px/1.4 system-ui,sans-serif}main{max-width:720px;margin:auto;padding:12px}
+.g{display:flex;gap:6px;margin:0 0 8px}.g button{flex:1;min-height:44px;padding:6px 4px;border:1px solid #24405a;border-radius:10px;background:#0e2233;color:#c9d7e2;font:600 15px system-ui;cursor:pointer}
+.g button[aria-pressed=true]{background:#ff9d2e;border-color:#ff9d2e;color:#071520}button:focus-visible,input:focus-visible{outline:3px solid #fff;outline-offset:2px}
+#t{display:flex;align-items:center;gap:8px;margin:0 0 8px}#t button{flex:none;width:48px;min-height:44px;border:0;border-radius:10px;background:#0e2233;color:#fff;font-size:17px;cursor:pointer}#t input{flex:1;min-width:0;accent-color:#ff9d2e;height:44px}
+#p{margin:0 0 8px;text-align:center;font-weight:600;font-variant-numeric:tabular-nums}img{display:block;width:100%;aspect-ratio:4/5;border-radius:12px;background:#0e2233}</style></head><body><main>
+<div class="g" id="zona" role="group" aria-label="Zona"></div><div class="g" id="carta" role="group" aria-label="Carta"></div><div class="g" id="tipo" role="group" aria-label="Accumulo"></div>
+<div id="t"><button id="v" aria-label="Avvia">&#9654;</button><button id="i" aria-label="Precedente">&#8249;</button><input id="s" type="range" min="0" aria-label="Periodo"><button id="n" aria-label="Successivo">&#8250;</button></div><p id="p" aria-live="polite"></p><img id="m" alt=""></main>
+<script src="indice.js"></script><script>
+(function(){var D=window.CARTE,$=function(x){return document.getElementById(x)},S={zona:'regione',carta:'neve',tipo:'tot'},k=0,T=null,L;
+var V={zona:[['regione','Regione'],['romagna','Romagna']],carta:[['neve','Neve'],['pioggia','Precipitazioni']],tipo:[['tot','Totale'],['3h','3 ore'],['6h','6 ore'],['9h','9 ore'],['prob','Probabilit\u00E0']]};
+function mostra(){var c=L[k];$('m').src=(D.immagini&&D.immagini[c.file])||c.file;$('m').alt=c.periodo;$('p').textContent=c.periodo;$('s').max=L.length-1;$('s').value=k}
+function scegli(ora){L=D.carte.filter(function(c){return c.zona==S.zona&&c.carta==S.carta&&c.tipo==S.tipo});if(ora==null)k=L.length-1;else{k=0;L.forEach(function(c,i){if(c.a<=ora)k=i})}
+Object.keys(V).forEach(function(g){[].forEach.call($(g).children,function(b){b.setAttribute('aria-pressed',b.value==S[g])})});mostra()}
+function ferma(){clearInterval(T);T=null;$('v').textContent='\u25B6';$('v').setAttribute('aria-label','Avvia')}
+function vai(d){k=(k+d+L.length)%L.length;mostra()}
+Object.keys(V).forEach(function(g){V[g].forEach(function(o){var b=document.createElement('button');b.value=o[0];b.textContent=o[1];b.onclick=function(){var e=L[k].a,lungo=/tot|prob/;ferma();var era=S.tipo;S[g]=o[0];scegli(g=='tipo'&&lungo.test(era)!=lungo.test(S.tipo)?(lungo.test(S.tipo)?null:0):e)};$(g).appendChild(b)})});
+$('s').oninput=function(){ferma();k=+this.value;mostra()};$('i').onclick=function(){ferma();vai(-1)};$('n').onclick=function(){ferma();vai(1)};
+$('v').onclick=function(){if(T)return ferma();T=setInterval(function(){vai(1)},900);this.textContent='\u275A\u275A';this.setAttribute('aria-label','Ferma')};scegli(null)})();
+</script></body></html>
