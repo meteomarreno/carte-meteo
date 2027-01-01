@@ -7,6 +7,26 @@ LH, LZ, SB = 28.0, 220.0, 2.2           # raggio d'influenza in km e in metri di
 SO = {"arpae": .7, "davis": .7}         # errore tipico della stazione (le altre 1,1)
 km = lambda la, lo: np.c_[np.asarray(lo)*79.6, np.asarray(la)*111.2]
 
+ARPAE = "https://dati-simc.arpae.it/opendata/osservati/meteo/realtime/realtime.jsonl"
+
+def da_arpae(dati):
+    """Riserva: dati ufficiali Arpae in tempo reale, portati nel formato della rete. Tiene l'ultima misura di ogni stazione."""
+    ult = {}
+    for r in dati.decode("utf-8", "replace").splitlines():
+        try:
+            D = json.loads(r)["data"]; a = {k: v["v"] for k, v in D[0]["vars"].items()}
+            la, lo, z = (float(a[k]) for k in ("B05001", "B06001", "B07030")); q = datetime(*(int(a[k]) for k in ("B04001", "B04002", "B04003", "B04004", "B04005")), tzinfo=timezone.utc)
+        except (ValueError, KeyError, IndexError, TypeError): continue
+        m = {}
+        for x in D[1:]:
+            if x.get("timerange") == [254, 0, 0] and (x.get("level") or [0])[0] == 103: m.update({k: v.get("v") for k, v in x["vars"].items() if v.get("v") is not None})
+        if "B12101" not in m: continue
+        t = m["B12101"]-273.15; u = m.get("B13003"); w = m.get("B11002"); k = (round(la, 4), round(lo, 4))
+        dp = None
+        if u: g = np.log(min(max(u, 1), 100)/100)+17.625*t/(243.04+t); dp = float(243.04*g/(17.625-g))
+        if k not in ult or q > ult[k][0]: ult[k] = (q, dict(lat=la, lon=lo, alt=z, t=t, dp=dp, w=None if w is None else w*3.6, obs=q.isoformat(), src="arpae"))
+    return json.dumps(dict(stations=[v[1] for v in ult.values()]))
+
 def leggi(dati, ora, quota_vera, dentro):
     """Stazioni utili: recenti, complete, plausibili e con una quota che torna con il rilievo."""
     S, scarti = [], dict(vecchie=0, quota=0, valori=0)
@@ -54,6 +74,9 @@ def analisi(S, mod, h, GLON, GLAT, al_tempo, G_T, G_TD):
         x = al_tempo(campi, t)
         if x is not None: nomi.append(n); dz = S[:, 2]-hs[i, j]; B.append((x[1][i, j]-G_T*dz, x[2][i, j]-G_TD*dz))
     if not nomi: raise ValueError("nessun modello copre l'ora delle misure")
+    for q in (0, 1):                          # dove un modello non arriva si usa la media degli altri, cosi' la stazione non si perde
+        X = np.stack([b[q] for b in B], 1); n = np.isfinite(X).sum(1); mX = np.where(n > 0, np.nansum(X, 1)/np.maximum(n, 1), np.nan)
+        for k, b in enumerate(B): B[k] = tuple(np.where(np.isfinite(b[q]), b[q], mX) if r == q else b[r] for r in (0, 1))
     DT = np.stack([S[:, 3]-b[0] for b in B], 1); ok = np.isfinite(DT).all(1); ok[ok] = controllo_vicini(DT[ok], km(S[ok, 0], S[ok, 1]), S[ok, 2])
     sporche = int((~ok).sum()); S, DT = S[ok], DT[ok]; B = [(a[ok], b[ok]) for a, b in B]; xy = km(S[:, 0], S[:, 1]); wT, eT = risolvi(DT, xy, S[:, 2], S[:, 6])
     r = lambda e: float(np.sqrt(np.mean(e**2))); ver = dict(ora=t.isoformat(), stazioni=len(S), scartate_dai_vicini=sporche, errore_prima=round(r(DT.mean(1)), 2), errore_dopo=round(r(eT.mean(1)), 2))

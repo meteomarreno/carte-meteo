@@ -39,7 +39,7 @@ def grib(val, a, b, griglia):
     else: ec.codes_set(g, "forecastTime", b)
     ec.codes_set(g, "bitsPerValue", 16); ec.codes_set_values(g, np.asarray(val, float).ravel()); m = ec.codes_get_message(g); ec.codes_release(g); return m
 def reg(la, lo): return (la[0], la[-1], abs(la[1]-la[0]), lo[0], lo[-1], lo[1]-lo[0], len(la), len(lo))
-TRI = {k: (rng.uniform(43.0 if k == "icon-eu" else 43.4, 45.8, n), rng.uniform(8.5, 13.7, n)) for k, n in (("icon-d2", 24000), ("icon-eu", 3600))}
+TRI = {k: (rng.uniform(43.0 if k == "icon-eu" else 43.66, 45.8, n), rng.uniform(8.5, 13.7, n)) for k, n in (("icon-d2", 24000), ("icon-eu", 3600))}
 HT = {k: gaussian_filter(quota(*np.meshgrid(np.linspace(42.9, 45.8, 290), np.linspace(8.4, 13.8, 380), indexing="ij")), s) for k, s in (("icon-d2", 2), ("2i", 2), ("icon-eu", 5), ("ec", 14))}
 def hmod(k, la, lo): return map_coordinates(HT[k], [(la-42.9)/2.9*289, (lo-8.4)/5.4*379], order=1, mode="nearest")
 LA2, LO2 = np.round(np.arange(42.9, 45.71, .02), 3), np.round(np.arange(8.5, 13.8, .025), 3); LAE, LOE = np.arange(46.5, 41.9, -.25), np.arange(8, 15.1, .25)
@@ -79,6 +79,15 @@ def _crea(url):
         for p, x in (("2t", grib(T, s, s, G)), ("tp", grib(P/1000, 0, s, G) if s else None), ("2d", grib(D, s, s, G))):
             if x: righe.append(json.dumps(dict(param=p, levtype="sfc", _offset=len(dati), _length=len(x)))); dati += x
         return "\n".join(righe).encode() if e == "index" else dati
+    if url.endswith("realtime.jsonl"):
+        R = []
+        for x in STAZ:
+            for mi in (0, 15):
+                if x["t"] is None: continue
+                v = lambda k, y: {k: {"v": y}}
+                R.append(json.dumps(dict(data=[dict(vars={**v("B05001", x["lat"]), **v("B06001", x["lon"]), **v("B07030", x["alt"]), **v("B04001", 2027), **v("B04002", 1), **v("B04003", 1), **v("B04004", 13 if x["obs"][11:13] == "13" else 9), **v("B04005", mi)}),
+                    dict(timerange=[254, 0, 0], level=[103, 2000, None, None], vars={**v("B12101", x["t"]+273.15+(5 if mi == 0 else 0)), **v("B13003", 93)}), dict(timerange=[254, 0, 0], level=[103, 10000, None, None], vars=v("B11002", x["w"]/3.6)), dict(timerange=[3, 0, 3600], level=[103, 2000, None, None], vars=v("B12101", 999))])))
+        return "\n".join(R+["riga rotta"]).encode()
     if url.endswith("stations-proxy.php"): return json.dumps(dict(stations=STAZ)).encode()
     raise AssertionError("indirizzo inatteso: "+url)
 def cusc(la, lo, z): return -6*np.clip((11.6-lo)/.8, 0, 1)*np.clip((260-z)/120, 0, 1)
@@ -116,5 +125,10 @@ if __name__ == "__main__":
         # dove non c'e' cuscino la correzione deve spegnersi in fretta, dove c'e' deve durare
         import rete; S, _ = rete.leggi(finto(rete.URL), ORA, lambda a, o: float(quota(np.array([a]), np.array([o]))[0]), lambda a, o: True)
         C = rete.cuscino(S, np.array([45.0, 44.7, 44.1]), np.array([9.8, 10.6, 12.5]), np.array([50., 50., 10.])); print("cuscino Piacenza, Reggio, Rimini:", C.round(2)); assert C[0] > .6 and C[1] > .6 and C[2] < .1
-        del c; disegno.scrivi(r, corse, INI, 72, "uscita-prova", demo=True); print("PROVA SUPERATA")
+        # dove ICON-D2 finisce non deve restare un gradino: il salto fra pixel vicini resta quello del resto della carta
+        x = tot[48]["pioggia"]["media"]; k = int((43.68-cn.LAT0)/(cn.LAT1-cn.LAT0)*(cn.NY-1)); g = np.abs(np.diff(x, axis=0)).mean(1); print("gradino a sud %.3f, altrove %.3f" % (g[10:k].max(), np.median(g[k:]))); assert g[10:k].max() < 4*np.median(g[k:])
+        # il sito risponde vuoto: si passa ad Arpae
+        cn.scarica = lambda u, *a: b"" if "stations-proxy" in u else finto(u, *a)
+        r2, *_ = cn.calcola(INI, 24, ORA); v = r2["rete"]; assert v["usata"] and v["fonte"].startswith("Arpae") and v["errore_dopo"] < 1, v
+        cn.scarica = finto; del r2, c; disegno.scrivi(r, corse, INI, 72, "uscita-prova", demo=True); print("PROVA SUPERATA")
     finally: pulisci()

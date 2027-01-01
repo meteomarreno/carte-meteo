@@ -73,6 +73,21 @@ def prepara(z):
     base = np.array([.115, .185, .235])*(.45+1.1*omb); base[~terra] = (.035, .10, .155)
     FONDO[z] = dict(terra=terra, reg=reg, rom=rom, omb=omb, base=base, bordi=bordi, ij=[(lat-LAT0)/(LAT1-LAT0)*(NY-1), (lon-LON0)/(LON1-LON0)*(NX-1)])
 
+def quote_neve(z, f):
+    """Quota neve mediana di ogni fascia di 3 ore in Emilia e in Romagna; None dove non piove abbastanza."""
+    B = FONDO[z]; M = dict(Emilia=B["reg"] & ~B["rom"], Romagna=B["reg"] & B["rom"]); out = {k: [] for k in M}
+    for n, d in zip(f["qn"], f["qd"]):
+        d, n = (map_coordinates(x, B["ij"], order=0, mode="nearest") for x in (d, n))
+        for k, m in M.items():
+            s = m & (d > .3); out[k].append(float(np.median(n[s]/d[s])) if s.sum() > .05*max(m.sum(), 1) else None)
+    return out
+
+def testo_quota(v):
+    v = [max(round(x/50)*50, 0) for x in v if x is not None]
+    if not v: return "asciutto"
+    n = lambda x: f"{x:.0f} m" if x else "la pianura"; a, b = min(v), max(v)
+    return f"circa {a:.0f} m" if a == b and a else "fino in pianura" if a == b else f"tra {n(a)} e {n(b)}"
+
 def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file, demo, limite=None, nota=""):
     """colonne = [(intestazione, funzione(la, lo) -> testo, grande)]; limite = campo neve per la linea bianca."""
     Z = ZONE[z]; B = FONDO[z]; X0, X1, Y0, Y1 = Z["box"]; giu = 130+Z["alt"]; terra, omb = B["terra"], B["omb"]
@@ -111,12 +126,8 @@ def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file
         for i, nome in enumerate(nomi):
             a, o = next(l[1:3] for l in Z["luoghi"] if l[0] == nome); y = su+63+i*passo; t(x, y, nome, size=14.5, weight="semibold")
             for dx, c in zip(xs, colonne): t(x+dx, y, c[1](a, o), ha="center", **(dict(size=19, weight="bold", color=ARANCIO) if c[2] else dict(size=14.5)))
-    def qn(m):
-        v = map_coordinates(np.nan_to_num(quota, nan=-9999), B["ij"], order=0, mode="nearest")[m]; v = v[v > -5000]
-        if v.size < 50: return "asciutto"
-        v = round(np.median(v)/50)*50; return f"circa {v:.0f} m" if v > 0 else "fino in pianura"
-    t(66, 1256, "Quota neve media: "+(f"Emilia {qn(B['reg'] & ~B['rom'])}, " if Z["bordo"] else "")+f"Romagna {qn(B['reg'] & B['rom'])}."+(f" {nota}" if nota else ""), size=12.5, color=TENUE)
-    v = LAV["R"]["rete"]; t(44, 1297, (f"Corretta con {v['stazioni']} stazioni della rete MeteoMarreno: errore sulla temperatura da {num(v['errore_prima'])} a {num(v['errore_dopo'])} gradi nella verifica di partenza." if v["usata"]
+    t(66, 1256, "Quota neve: "+(f"Emilia {testo_quota(quota['Emilia'])}, " if Z["bordo"] else "")+f"Romagna {testo_quota(quota['Romagna'])}."+(f" {nota}" if nota else ""), size=12.5, color=TENUE)
+    v = LAV["R"]["rete"]; t(44, 1297, (f"Corretta con {v['stazioni']} stazioni ({v['fonte']}): errore sulla temperatura da {num(v['errore_prima'])} a {num(v['errore_dopo'])} gradi nella verifica di partenza." if v["usata"]
                                       else "Solo modelli: in questa corsa la correzione con le stazioni non è stata applicata."), size=10.5, color=TESTO)
     t(44, 1316, "Media di " + ", ".join(f"{k} ({v:%H}Z)" for k, v in corse.items()) + ". Elaborazione automatica, non è un'allerta ufficiale.", size=10.5, color=TENUE)
     t(44, 1335, "Dati: Agenzia ItaliaMeteo in cooperazione con Arpae SIMC, DWD, ECMWF (CC BY 4.0, rielaborati). Rilievo: Terrain Tiles (AWS).", size=10.5, color=TENUE)
@@ -129,11 +140,11 @@ def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file
 LAV = {}
 def _uno(j):
     R, ini, corse, demo, uscita = (LAV[k] for k in ("R", "ini", "corse", "demo", "uscita")); z, carta, tipo, a, b = j; C = CARTE[carta]; f = R["fasce"]; s = np.s_[a//3:b//3]
-    qd = f["qd"][s].sum(0); quota = np.where(qd > 0, f["qn"][s].sum(0)/np.where(qd > 0, qd, 1), np.nan); u = C["unita"]
+    quota = {k: v[s] for k, v in LAV["quote"][z].items()}; u = C["unita"]
     file = f"{carta}-{z}-{tipo}-{b:03d}.png"; limite = f["neve"][s].sum(0) if carta == "pioggia" and tipo != "prob" else None
     nota = "Linea tratteggiata: neve oltre 1 cm." if limite is not None else ""; per = periodo(ini, a, b, demo)
     if tipo in ("tot", "prob"):
-        T = R["totali"][b][carta]; so = C["soglia"]; col = [(f"{u} attesi", lambda y, x: f"{valore(T['media'], y, x):.0f}", 1), ("da – a", lambda y, x: f"{valore(T['basso'], y, x):.0f} – {valore(T['alto'], y, x):.0f}", 0),
+        T = R["totali"][b][carta]; so = C["soglia"]; col = [(f"{u} attesi", lambda y, x: (lambda v: "<1" if .05 <= v < .95 else f"{v:.0f}")(valore(T['media'], y, x)), 1), ("da – a", lambda y, x: f"{valore(T['basso'], y, x):.0f} – {valore(T['alto'], y, x):.0f}", 0),
                                                            (f"prob. {so} {u}", lambda y, x: f"{valore(T['prob'][so], y, x):.0f}%", 0)]
         if tipo == "tot": arg = (T["media"], C["tot"], C["col"], u, f"{C['titolo']}: totale {b} ore")
         else: arg = (T["prob"][so], PROB["liv"], PROB["col"], "%", f"Probabilità di almeno {so} {u} in {b} ore")
@@ -147,7 +158,7 @@ def scrivi(R, corse, ini, ore, uscita, demo=False):
     shutil.rmtree(uscita, ignore_errors=True); os.makedirs(uscita)
     for z in ZONE: prepara(z)
     male = [] if demo else verifica_geografia()
-    LAV.update(R=R, ini=ini, corse=corse, demo=demo, uscita=uscita)
+    LAV.update(R=R, ini=ini, corse=corse, demo=demo, uscita=uscita, quote={z: quote_neve(z, R["fasce"]) for z in ZONE})
     fin = [("tot", 0, b) for b in R["totali"]]+[("prob", 0, b) for b in R["totali"]]+[(f"{p}h", a, a+p) for p in (3, 6, 9) for a in range(0, ore-p+1, p)]
     lav = [(z, c, *w) for z in ZONE for c in CARTE for w in fin]
     import multiprocessing as mp

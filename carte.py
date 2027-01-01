@@ -198,23 +198,29 @@ SOGLIE = dict(neve=(5, 10, 20), pioggia=(10, 20, 50))
 
 def scenari(mm, q, soglie):
     """Limite basso e alto (10 e 90 per cento) e probabilita' di superare le soglie."""
-    o = np.argsort(mm, 0); so = np.take_along_axis(mm, o, 0); cum = np.cumsum(q[o], 0, dtype="float32")
+    o = np.argsort(mm, 0); so = np.take_along_axis(mm, o, 0); cum = np.cumsum(np.take_along_axis(q, o, 0), 0, dtype="float32")
     p = lambda c: np.take_along_axis(so, (cum >= c-1e-5).argmax(0)[None], 0)[0]
-    return dict(media=np.einsum("i,iyx->yx", q, mm), basso=p(.1), alto=p(.9), prob={s: 100*np.einsum("i,iyx->yx", q, (mm >= s).astype("float32")) for s in soglie})
+    return dict(media=np.einsum("iyx,iyx->yx", q, mm), basso=p(.1), alto=p(.9), prob={s: 100*np.einsum("iyx,iyx->yx", q, (mm >= s).astype("float32")) for s in soglie})
+
+def sfuma(campi, ini, ore):
+    """Peso 0-1 nello spazio: un modello che finisce dentro la mappa si spegne gradualmente negli ultimi 15 km."""
+    from scipy.ndimage import distance_transform_edt
+    v = np.all([np.isfinite(c[1]) for c in campi.values()], 0); return np.ones((NY, NX)) if v.all() else np.clip(distance_transform_edt(v)/45, 0, 1)
 
 def fondi(mod, h, ini, ore, corr={}):
     """mod = {nome: (campi, quota_modello)}. Restituisce fasce di 3 ore (valori attesi) e totali con gli scenari."""
-    nomi = list(mod); M = len(nomi); W = np.array([MODELLI[n]["peso"] for n in nomi], "float32"); W /= W.sum()
-    pv = np.array([v[2] for v in VAR], "float32"); pw = (W[:, None]*pv).ravel()
-    fp3, pp3 = np.array([.75, 1, 1.25], "float32"), np.array([.25, .5, .25], "float32"); pp = (W[:, None]*pp3).ravel()
+    nomi = list(mod); M = len(nomi); W = np.stack([MODELLI[n]["peso"]*sfuma(mod[n][0], ini, ore) for n in nomi]).astype("float32")
+    if not (W.sum(0) > 0).all(): raise RuntimeError("zone senza alcun modello")
+    W /= W.sum(0); pv = np.array([v[2] for v in VAR], "float32"); pw = (W[:, None]*pv[:, None, None]).reshape(-1, NY, NX)
+    fp3, pp3 = np.array([.75, 1, 1.25], "float32"), np.array([.25, .5, .25], "float32"); pp = (W[:, None]*pp3[:, None, None]).reshape(-1, NY, NX)
     F = np.zeros; n3 = ore//3; fasce = dict(neve=F((n3, NY, NX), "float32"), pioggia=F((n3, NY, NX), "float32"), qn=F((n3, NY, NX), "float32"), qd=F((n3, NY, NX), "float32"))
     tn, tp, totali = F((M, len(VAR), NY, NX), "float32"), F((M, NY, NX), "float32"), {}
     for k in range(ore):
         ser = [ora_modello(*mod[n], h, ini+timedelta(hours=k), corr.get(n)) for n in nomi]; ok = [i for i, s in enumerate(ser) if s is not None]
         if not ok: raise RuntimeError(f"nessun modello copre l'ora {k}")
-        p = W[ok]/W[ok].sum(); mm_m = sum(q*ser[i][0] for q, i in zip(p, ok)); tw_m = sum(q*ser[i][1] for q, i in zip(p, ok)); b = k//3
+        p = W[ok]/np.maximum(W[ok].sum(0), 1e-9); mm_m = sum(q*np.nan_to_num(ser[i][0]) for q, i in zip(p, ok)); tw_m = sum(q*np.nan_to_num(ser[i][1]) for q, i in zip(p, ok)); b = k//3
         for i in range(M):                    # dove un modello finisce, continua con la media degli altri
-            mm, tw = ser[i] if i in ok else (mm_m, tw_m); tp[i] += mm; fasce["pioggia"][b] += W[i]*mm
+            mm, tw = ser[i] if i in ok else (mm_m, tw_m); v = np.isfinite(mm) & np.isfinite(tw); mm, tw = np.where(v, mm, mm_m), np.where(v, tw, tw_m); tp[i] += mm; fasce["pioggia"][b] += W[i]*mm
             for dt in (-.7, 0, .7):           # la neve e' proporzionale ai mm: basta calcolarla per le tre temperature
                 x = neve_cm(mm, tw+dt).astype("float32")
                 for j, (d, fp, w) in enumerate(VAR):
@@ -241,12 +247,18 @@ def calcola(ini, ore, ora=None):
         dentro = lambda la, lo: LAT0 < la < LAT1 and LON0 < lo < LON1
         def qv(la, lo):
             i, j = int((la-LAT0)/(LAT1-LAT0)*(NY-1)), int((lo-LON0)/(LON1-LON0)*(NX-1)); return h[i:i+2, j:j+2].mean()
-        S, scarti = rete.leggi(scarica(rete.URL), ora, qv, dentro)
-        if len(S) < 30: raise ValueError(f"solo {len(S)} stazioni utili")
-        c, durata, t, v = rete.analisi(S, mod, h, GLON, GLAT, al_tempo, G_T, G_TD); ver = dict(v, usata=c is not None, scarti=scarti)
+        perche = []
+        for fonte, url, prepara in (("rete MeteoMarreno", rete.URL, lambda x: x), ("Arpae Emilia-Romagna", rete.ARPAE, rete.da_arpae)):
+            try:
+                S, scarti = rete.leggi(prepara(scarica(url)), ora, qv, dentro)
+                if len(S) < 30: raise ValueError(f"solo {len(S)} stazioni utili")
+                break
+            except Exception as e: perche.append(f"{fonte}: {type(e).__name__}: {e}"); S = None
+        if S is None: raise ValueError("; ".join(perche))
+        c, durata, t, v = rete.analisi(S, mod, h, GLON, GLAT, al_tempo, G_T, G_TD); ver = dict(v, usata=c is not None, scarti=scarti, fonte=fonte, tentativi=perche)
         if c: corr = {n: (*x, durata, t) for n, x in c.items()}
-        print("  rete MeteoMarreno:", json.dumps(ver), flush=True)
-    except Exception as e: ver["motivo"] = f"{type(e).__name__}: {e}"; print("  rete MeteoMarreno: NON USATA", ver["motivo"], flush=True)
+        print("  stazioni:", json.dumps(ver), flush=True)
+    except Exception as e: ver["motivo"] = f"{type(e).__name__}: {e}"; print("  stazioni: NON USATA", ver["motivo"], flush=True)
     r = fondi(mod, h, ini, ore, corr); r["rete"] = ver; return r, h, corse
 
 
