@@ -6,12 +6,13 @@ on:
       ore: {description: "Ore di accumulo", default: "72"}
   schedule:
     - cron: "40 */3 * * *"
-permissions: {contents: read}
+permissions: {contents: read, pages: write, id-token: write, actions: write}
 concurrency: carte
 jobs:
   carte:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
+    environment: {name: github-pages, url: "${{ steps.pubblica.outputs.page_url }}"}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -24,7 +25,12 @@ jobs:
         env:
           INIZIO: ${{ inputs.inizio }}
           ORE: ${{ inputs.ore || '72' }}
-      - if: always()
-        run: ls -la uscita | head -5 || true
       - uses: actions/upload-artifact@v7
-        with: {name: carte-meteo, path: uscita, retention-days: 7}
+        with: {name: carte-meteo, path: uscita, retention-days: 3}
+      - uses: actions/upload-pages-artifact@v5
+        with: {path: uscita}
+      - id: pubblica
+        uses: actions/deploy-pages@v5
+      # GitHub spegne le partenze automatiche dopo 60 giorni senza modifiche: qui si tengono accese
+      - run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/carte.yml/enable" || true
+        env: {GH_TOKEN: "${{ github.token }}"}
