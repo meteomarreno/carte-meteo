@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""MeteoMarreno - carte di neve e precipitazioni da piu' modelli, sull'altezza vera dei rilievi.
+"""MeteoMarreno - carte di neve, precipitazioni e vento da piu' modelli, sull'altezza vera dei rilievi.
 Uso: python carte.py [--inizio 2027-01-02T03:00] [--ore 72] [--uscita uscita]   (orari UTC, ore multiple di 3)"""
 import argparse, json, math, os, tempfile, time, urllib.error, urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -110,6 +110,13 @@ def corsa(nome, ora, fine, prova):
         t -= timedelta(hours=1)
     raise FileNotFoundError(nome + ": nessuna corsa disponibile")
 
+VENTO = {}                                   # {modello: {ora_utc: (raffica, u, v) in km/h}}, su un punto ogni 660 m circa
+sotto = lambda x: x[::2, ::2]*3.6
+def intera(x):
+    """Riporta un campo di vento sulla griglia completa."""
+    from scipy.ndimage import map_coordinates
+    i, j = np.mgrid[:NY, :NX]/2.0; return map_coordinates(x, [i, j], order=1, mode="nearest").astype("float32")
+
 def dwd(nome, ora, ini, fine):
     sigla = nome.lower()
     u = lambda p, t, h: f"{DWD}/{sigla}/p/{p}/r/{t:%Y-%m-%dT%H}%3A00/s/PT{h:03d}H00M.grib2"
@@ -126,8 +133,12 @@ def dwd(nome, ora, ini, fine):
             c = [x for x in uno("TOT_PREC", h) if x[0] == 0 and abs(x[1]-h) < .01]
             if not c: raise ValueError(f"{nome}: pioggia cumulata assente a +{h}h")
             p = P(c[0][2])
+        if h:
+            try: vento[t0+timedelta(hours=h)] = tuple(sotto(P(uno(x, h)[-1][2])) for x in ("VMAX_10M", "U_10M", "V_10M"))
+            except Exception as e: print(f"  {nome}: vento assente a +{h}h ({type(e).__name__})", flush=True)
         return t0+timedelta(hours=h), (p, P(uno("T_2M", h)[0][2])-273.15, P(uno("TD_2M", h)[0][2])-273.15)
-    with ThreadPoolExecutor(6) as ex: return dict(ex.map(leggi, ore)), hs, t0
+    vento = VENTO[nome] = {}
+    with ThreadPoolExecutor(8) as ex: return dict(ex.map(leggi, ore)), hs, t0
 
 def icon2i(nome, ora, ini, fine):
     u = lambda p, t, l: f"{HUB}/{t:%Y%m%d%H}/{p}/ICON_2I_SURFACE_PRESSURE_LEVELS_{t:%Y%m%d%H}_{l}.grib"
@@ -138,6 +149,10 @@ def icon2i(nome, ora, ini, fine):
     for p, l in (("TOT_PREC", S), ("T_2M", A), ("TD_2M", A)):
         campi.append({round(b): P(v) for a, b, v, *_ in messaggi(scarica(u(p, t0, l))) if b >= pr and (p != "TOT_PREC" or a == 0)})
     campi[0].setdefault(0, np.zeros((NY, NX)))
+    try:
+        v = [{round(b): sotto(P(x)) for a, b, x, *_ in messaggi(scarica(u(p, t0, "heightAboveGround-10"))) if b >= max(pr, 1)} for p in ("VMAX_10M", "U_10M", "V_10M")]
+        VENTO[nome] = {t0+timedelta(hours=h): tuple(x[h] for x in v) for h in sorted(set(v[0]) & set(v[1]) & set(v[2]))}
+    except Exception as e: print(f"  {nome}: vento assente ({type(e).__name__}: {e})", flush=True)
     return {t0+timedelta(hours=h): (campi[0][h], campi[1][h]-273.15, campi[2][h]-273.15)
             for h in sorted(set(campi[0]) & set(campi[1]) & set(campi[2]))}, hs, t0
 
@@ -145,15 +160,17 @@ def ecmwf(nome, ora, ini, fine):
     u = lambda t, h, e: f"{ECM}/{t:%Y%m%d}/{t:%H}z/ifs/0p25/oper/{t:%Y%m%d%H}0000-{h}h-oper-fc.{e}"
     su3 = lambda h: min(144, math.ceil(h/3)*3)
     t0, ult = corsa(nome, ora, fine, lambda t, h: esiste(u(t, su3(h), "index")))
-    pr = max(0, int((ini-t0).total_seconds()//10800)*3); P = None; out = {}
+    pr = max(0, int((ini-t0).total_seconds()//10800)*3); P = None; out = {}; vento = VENTO[nome] = {}
     for h in range(pr, su3(ult)+1, 3):
         righe = [json.loads(r) for r in scarica(u(t0, h, "index")).decode().splitlines() if r.strip()]
         c = {}
-        for p in ("2t", "2d") + (("tp",) if h else ()):
-            r = next(x for x in righe if x["param"] == p and x["levtype"] == "sfc")
+        for p in ("2t", "2d") + (("tp", "10fg", "10u", "10v") if h else ()):
+            r = next((x for x in righe if x["param"] == p and x["levtype"] == "sfc"), None)
+            if r is None and p.startswith("10"): continue
             m = messaggi(scarica(u(t0, h, "grib2"), (r["_offset"], r["_offset"]+r["_length"]-1)), P is None)[0]
             if P is None: P = Punti(m[3], m[4])
             c[p] = P(m[2])
+        if {"10fg", "10u", "10v"} <= set(c): vento[t0+timedelta(hours=h)] = tuple(sotto(c[x]) for x in ("10fg", "10u", "10v"))
         out[t0+timedelta(hours=h)] = (c["tp"]*1000 if h else np.zeros((NY, NX)), c["2t"]-273.15, c["2d"]-273.15)
     # la quota del modello a 0,25 gradi si approssima con il rilievo vero smussato
     from scipy.ndimage import gaussian_filter
@@ -194,7 +211,7 @@ def ora_modello(campi, hs, h, t, corr=None):
     return np.maximum(y[0]-x[0], 0), bulbo_umido(T, Td)
 
 VAR = [(dt, fp, a*b) for dt, a in ((-.7, .25), (0, .5), (.7, .25)) for fp, b in ((.75, .25), (1, .5), (1.25, .25))]
-SOGLIE = dict(neve=(5, 10, 20), pioggia=(10, 20, 50))
+SOGLIE = dict(neve=(5, 10, 20), pioggia=(10, 20, 50), vento=(50, 60, 75, 90))
 
 def scenari(mm, q, soglie):
     """Limite basso e alto (10 e 90 per cento) e probabilita' di superare le soglie."""
@@ -232,6 +249,37 @@ def fondi(mod, h, ini, ore, corr={}):
     return dict(fasce=fasce, totali=totali)
 
 
+def fondi_vento(nomi, mod, ini, ore):
+    """Raffica massima e direzione media per fasce di 3 ore, totali con gli scenari. None se manca a tutti i modelli."""
+    nomi = [n for n in nomi if VENTO.get(n)]
+    if not nomi: return None
+    M = len(nomi); f = VENTO[nomi[0]]; Y, X = next(iter(f.values()))[0].shape
+    W = np.stack([MODELLI[n]["peso"]*sfuma(mod[n][0], ini, ore)[::2, ::2] for n in nomi]).astype("float32"); W /= np.maximum(W.sum(0), 1e-9)
+    n3 = ore//3; G, UU, VV = (np.zeros((n3, Y, X), "float32") for _ in range(3)); mx, tot = np.zeros((M, Y, X), "float32"), {}; fasc = np.zeros((M, Y, X), "float32")
+    fp, pf = np.array([.85, 1, 1.15], "float32"), np.array([.25, .5, .25], "float32"); q = (W[:, None]*pf[:, None, None]).reshape(-1, Y, X)
+    for k in range(ore):
+        t = ini+timedelta(hours=k+1); ser = []
+        for n in nomi:                        # la raffica scritta a fine passo vale per tutto il passo
+            s = min((x for x in VENTO[n] if x >= t), default=None); ser.append(VENTO[n][s] if s is not None and s-t < timedelta(hours=3) else None)
+        ok = [i for i, s in enumerate(ser) if s is not None]
+        if not ok: return None
+        p = np.stack([W[i]*np.isfinite(ser[i][0]) for i in ok]); p /= np.maximum(p.sum(0), 1e-9)
+        g, u, v = (sum(a*np.nan_to_num(ser[i][c]) for a, i in zip(p, ok)) for c in range(3))
+        if k % 3 == 0: fasc[:] = 0
+        for i in range(M): x = ser[i][0] if i in ok else g; x = np.where(np.isfinite(x), x, g); fasc[i] = np.maximum(fasc[i], x); mx[i] = np.maximum(mx[i], x)
+        b = k//3; UU[b] += u/3; VV[b] += v/3
+        if k % 3 == 2: G[b] = (W*fasc).sum(0)
+        if (k+1) % 24 == 0 or k+1 == ore:
+            s = scenari((mx[:, None]*fp[:, None, None]).reshape(-1, Y, X), q, SOGLIE["vento"]); s = {a: {c: intera(d) for c, d in b.items()} if a == "prob" else intera(b) for a, b in s.items()}
+            tot[k+1] = s, {n: intera(mx[i]) for i, n in enumerate(nomi)}
+    return dict(raffica=np.stack([intera(x) for x in G]), u=UU, v=VV, totali=tot)
+
+def sezione(mod, h, A=(44.06, 12.566), B=(43.7882, 12.0699), n=160):
+    """Profilo da Rimini a Monte Fumaiolo: rilievo vero e rilievo visto da ogni modello."""
+    la, lo = np.linspace(A[0], B[0], n), np.linspace(A[1], B[1], n); i, j = np.rint((la-LAT0)/(LAT1-LAT0)*(NY-1)).astype(int), np.rint((lo-LON0)/(LON1-LON0)*(NX-1)).astype(int)
+    r = lambda x: [None if not np.isfinite(v) else int(round(float(v))) for v in x[i, j]]
+    return dict(da="Rimini", a="Monte Fumaiolo", km=round(math.hypot((A[0]-B[0])*111.2, (A[1]-B[1])*80.2), 1), vero=r(h), modelli={m: r(hs) for m, (_, hs) in mod.items()}), (i, j)
+
 def calcola(ini, ore, ora=None):
     ora = ora or datetime.now(timezone.utc); ini_l = min(ini, ora.replace(minute=0, second=0, microsecond=0)-timedelta(hours=1)); fine = ini+timedelta(hours=ore); h = rilievo(); mod, corse = {}, {}
     for n, f in LETTORI.items():
@@ -259,7 +307,13 @@ def calcola(ini, ore, ora=None):
         if c: corr = {n: (*x, durata, t) for n, x in c.items()}
         print("  stazioni:", json.dumps(ver), flush=True)
     except Exception as e: ver["motivo"] = f"{type(e).__name__}: {e}"; print("  stazioni: NON USATA", ver["motivo"], flush=True)
-    r = fondi(mod, h, ini, ore, corr); r["rete"] = ver; return r, h, corse
+    r = fondi(mod, h, ini, ore, corr); r["rete"] = ver; w = fondi_vento(list(mod), mod, ini, ore)
+    r["sezione"], ij = sezione(mod, h); r["sezione"]["neve"] = [round(float(x), 1) for x in max(r["totali"].items())[1]["neve"]["media"][ij]]
+    if w:
+        r["fasce"].update(vento=w["raffica"], u=w["u"], v=w["v"])
+        for b, (s, pm) in w["totali"].items(): r["totali"][b]["vento"] = s; [r["totali"][b]["per_modello"][n].update(vento=x) for n, x in pm.items()]
+    else: print("  vento: NON DISPONIBILE, carte del vento saltate", flush=True)
+    return r, h, corse
 
 
 if __name__ == "__main__":

@@ -8,12 +8,13 @@
 <div id="t"><button id="v" aria-label="Avvia">&#9654;</button><button id="i" aria-label="Precedente">&#8249;</button><input id="s" type="range" min="0" aria-label="Periodo"><button id="n" aria-label="Successivo">&#8250;</button></div><p id="p" aria-live="polite"></p><img id="m" alt=""></main>
 <script src="indice.js"></script><script>
 (function(){var D=window.CARTE,$=function(x){return document.getElementById(x)},S={zona:'regione',carta:'neve',tipo:'tot'},k=0,T=null,L;
-var V={zona:[['regione','Regione'],['romagna','Romagna']],carta:[['neve','Neve'],['pioggia','Precipitazioni']],tipo:[['tot','Totale'],['3h','3 ore'],['6h','6 ore'],['9h','9 ore'],['prob','Probabilit\u00E0']]};
+var V={zona:[['regione','Regione'],['romagna','Romagna']],carta:[['neve','Neve'],['pioggia','Pioggia'],['vento','Vento']],tipo:[['tot','Totale'],['3h','3 ore'],['6h','6 ore'],['9h','9 ore'],['prob','Probabilit\u00E0']]};
 function mostra(){var c=L[k];$('m').src=(D.immagini&&D.immagini[c.file])||c.file;$('m').alt=c.periodo;$('p').textContent=c.periodo;$('s').max=L.length-1;$('s').value=k}
 function scegli(ora){L=D.carte.filter(function(c){return c.zona==S.zona&&c.carta==S.carta&&c.tipo==S.tipo});if(ora==null)k=L.length-1;else{k=0;L.forEach(function(c,i){if(c.a<=ora)k=i})}
 Object.keys(V).forEach(function(g){[].forEach.call($(g).children,function(b){b.setAttribute('aria-pressed',b.value==S[g])})});mostra()}
 function ferma(){clearInterval(T);T=null;$('v').textContent='\u25B6';$('v').setAttribute('aria-label','Avvia')}
 function vai(d){k=(k+d+L.length)%L.length;mostra()}
+V.carta=V.carta.filter(function(o){return D.carte.some(function(c){return c.carta==o[0]})});
 Object.keys(V).forEach(function(g){V[g].forEach(function(o){var b=document.createElement('button');b.value=o[0];b.textContent=o[1];b.onclick=function(){var e=L[k].a,lungo=/tot|prob/;ferma();var era=S.tipo;S[g]=o[0];scegli(g=='tipo'&&lungo.test(era)!=lungo.test(S.tipo)?(lungo.test(S.tipo)?null:0):e)};$(g).appendChild(b)})});
 $('s').oninput=function(){ferma();k=+this.value;mostra()};$('i').onclick=function(){ferma();vai(-1)};$('n').onclick=function(){ferma();vai(1)};
 $('v').onclick=function(){if(T)return ferma();T=setInterval(function(){vai(1)},900);this.textContent='\u275A\u275A';this.setAttribute('aria-label','Ferma')};scegli(null)})();

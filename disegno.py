@@ -16,8 +16,10 @@ plt.rcParams["font.family"] = ["Inter", "DejaVu Sans"]
 NAVY, CARTA, ARANCIO, TESTO, TENUE = "#071520", "#0e2233", "#ff9d2e", "#f3f7fa", "#9db2c3"
 FREDDI = ["#1d4a73", "#22669c", "#2a86bf", "#3fa9d6", "#6fc8e4", "#a5e0ef", "#d8f3f8", "#ffffff", "#ffe0b3", "#ffb35c", "#ff7a1a"]
 PIOGGIA = ["#1c5560", "#1f7a6d", "#2f9e62", "#6fbf4b", "#c3d93f", "#ffe14a", "#ffb52e", "#ff7f27", "#ee4136", "#c42476", "#8d3bc4"]
+RAFFICHE = ["#2b2a66", "#45329a", "#6a35ad", "#9438b0", "#bd3fa0", "#dd5286", "#f06f66", "#f99246", "#fdb92f", "#f9e06a", "#fffbe0"]
 CARTE = {"neve": dict(titolo="Neve fresca", unita="cm", col=FREDDI, tot=[1, 2, 5, 10, 15, 20, 30, 40, 60, 80, 100], fascia=[.5, 1, 2, 3, 5, 7, 10, 15, 20, 30, 40], soglia=10),
-         "pioggia": dict(titolo="Precipitazioni", unita="mm", col=PIOGGIA, tot=[1, 2, 5, 10, 20, 30, 40, 60, 80, 100, 150], fascia=[.5, 1, 2, 5, 10, 15, 20, 30, 40, 60, 80], soglia=20)}
+         "pioggia": dict(titolo="Precipitazioni", unita="mm", col=PIOGGIA, tot=[1, 2, 5, 10, 20, 30, 40, 60, 80, 100, 150], fascia=[.5, 1, 2, 5, 10, 15, 20, 30, 40, 60, 80], soglia=20),
+         "vento": dict(titolo="Raffiche di vento", unita="km/h", col=RAFFICHE, tot=[20, 30, 40, 50, 60, 70, 80, 90, 100, 120, 140], fascia=[20, 30, 40, 50, 60, 70, 80, 90, 100, 120, 140], soglia=60)}
 PROB = dict(unita="%", col=FREDDI[:7]+FREDDI[8:10], liv=[10, 20, 30, 40, 50, 60, 70, 80, 90])
 # nome, lat, lon, lato etichetta, spostamento verticale
 ROMAGNA = [("Bellaria", 44.142, 12.471, 1), ("Rimini", 44.06, 12.566, 1), ("Riccione", 43.999, 12.656, 1, 5), ("Santarcangelo", 44.063, 12.447, -1), ("Villa Verucchio", 44.004, 12.433, -1),
@@ -88,7 +90,7 @@ def testo_quota(v):
     n = lambda x: f"{x:.0f} m" if x else "la pianura"; a, b = min(v), max(v)
     return f"circa {a:.0f} m" if a == b and a else "fino in pianura" if a == b else f"tra {n(a)} e {n(b)}"
 
-def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file, demo, limite=None, nota=""):
+def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file, demo, limite=None, nota="", vento=None):
     """colonne = [(intestazione, funzione(la, lo) -> testo, grande)]; limite = campo neve per la linea bianca."""
     Z = ZONE[z]; B = FONDO[z]; X0, X1, Y0, Y1 = Z["box"]; giu = 130+Z["alt"]; terra, omb = B["terra"], B["omb"]
     fig = plt.figure(figsize=(10.8, 13.5), dpi=100, facecolor=NAVY)
@@ -97,16 +99,21 @@ def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file
     t(1036, 64, "MeteoMarreno.it", size=17, weight="bold", color=ARANCIO, ha="right")
     d = map_coordinates(dato, B["ij"], order=1, mode="nearest"); cm = ListedColormap(col[:-1]); cm.set_over(col[-1])
     rgb = cm(BoundaryNorm(liv, len(liv)-1)(np.maximum(d, liv[0])))[..., :3]*np.clip(.58+.6*omb, 0, 1.06)
-    img = np.where((terra & (d >= liv[0]))[..., None], rgb, B["base"])
+    ovunque = vento is not None                   # il vento si colora anche sul mare
+    img = np.where(((terra | ovunque) & (d >= liv[0]))[..., None], rgb, B["base"])
     if Z["bordo"]: img = np.where(B["reg"][..., None] | ~terra[..., None], img, img*.5+.02)   # fuori regione attenuato
     ax = fig.add_axes([0, 1-giu/1350, 1, Z["alt"]/1350]); ax.imshow(np.clip(img, 0, 1), extent=[X0, X1, Y0, Y1], origin="lower", aspect="auto", interpolation="nearest")
     ax.set_xlim(X0, X1); ax.set_ylim(Y0, Y1); ax.axis("off")
-    for l in B["bordi"]["linee"]: ax.plot(*np.array(l).T, color="#dfeaf2", lw=.9, alpha=.5)
+    for l in B["bordi"]["linee"]: ax.plot(*np.array(l).T, color="#ffffff" if ovunque else "#dfeaf2", lw=1.3 if ovunque else .9, alpha=.85 if ovunque else .5)
     if Z["bordo"]:
         for l in B["bordi"]["regione"]: ax.plot(*np.array(l).T, color="white", lw=1.8)
     if limite is not None:
         q = np.ma.masked_where(~terra, gaussian_filter(map_coordinates(limite, B["ij"], order=1, mode="nearest"), 9 if Z["bordo"] else 5))   # linea pulita, senza frastagli
         if q.max() > 1 > q.min(): ax.contour(np.linspace(X0, X1, 1080), np.linspace(Y0, Y1, Z["alt"]), q, [1], colors="white", linewidths=1.9, linestyles="dashed")
+    if vento is not None and vento[0] is not None:
+        gx, gy = np.meshgrid(np.arange(36, 1080, 54), np.arange(30, Z["alt"], 54)); k = [(Y0+gy/Z["alt"]*(Y1-Y0)-LAT0)/(LAT1-LAT0)*(NY-1)/2, (X0+gx/1080*(X1-X0)-LON0)/(LON1-LON0)*(NX-1)/2]
+        u, v = (map_coordinates(x, k, order=1, mode="nearest") for x in vento); m = np.maximum(np.hypot(u, v), 1e-6); w = m > 4
+        ax.quiver((X0+gx/1080*(X1-X0))[w], (Y0+gy/Z["alt"]*(Y1-Y0))[w], (u/m)[w], (v/m)[w], pivot="mid", units="dots", scale_units="dots", scale=1/25, width=2.3, headwidth=4.2, headlength=4.6, headaxislength=4, color="white", alpha=.82, zorder=3)
     for n, la, lo, s, *dy in Z["luoghi"]:
         v = valore(dato, la, lo); vt = f"{v:.0f}%" if unita == "%" else f"<{num(liv[0])}" if 0.05 <= v < liv[0] else uno(v) if liv[0] < 1 else f"{v:.0f}"
         ax.plot(lo, la, "o", ms=4.5, mfc="white", mec=NAVY, mew=1)
@@ -126,8 +133,8 @@ def disegna(z, dato, liv, col, unita, titolo, sotto, colonne, quota, corse, file
         for i, nome in enumerate(nomi):
             a, o = next(l[1:3] for l in Z["luoghi"] if l[0] == nome); y = su+63+i*passo; t(x, y, nome, size=14.5, weight="semibold")
             for dx, c in zip(xs, colonne): t(x+dx, y, c[1](a, o), ha="center", **(dict(size=19, weight="bold", color=ARANCIO) if c[2] else dict(size=14.5)))
-    t(66, 1256, "Quota neve: "+(f"Emilia {testo_quota(quota['Emilia'])}, " if Z["bordo"] else "")+f"Romagna {testo_quota(quota['Romagna'])}."+(f" {nota}" if nota else ""), size=12.5, color=TENUE)
-    v = LAV["R"]["rete"]; t(44, 1297, (f"Corretta con {v['stazioni']} stazioni ({v['fonte']}): errore sulla temperatura da {num(v['errore_prima'])} a {num(v['errore_dopo'])} gradi nella verifica di partenza." if v["usata"]
+    t(66, 1256, nota if vento is not None else "Quota neve: "+(f"Emilia {testo_quota(quota['Emilia'])}, " if Z["bordo"] else "")+f"Romagna {testo_quota(quota['Romagna'])}."+(f" {nota}" if nota else ""), size=12.5, color=TENUE)
+    v = LAV["R"]["rete"]; t(44, 1297, "Raffiche e direzione a 10 metri dal suolo." if vento is not None else (f"Corretta con {v['stazioni']} stazioni ({v['fonte']}): errore sulla temperatura da {num(v['errore_prima'])} a {num(v['errore_dopo'])} gradi nella verifica di partenza." if v["usata"]
                                       else "Solo modelli: in questa corsa la correzione con le stazioni non è stata applicata."), size=10.5, color=TESTO)
     t(44, 1316, "Media di " + ", ".join(f"{k} ({v:%H}Z)" for k, v in corse.items()) + ". Elaborazione automatica, non è un'allerta ufficiale.", size=10.5, color=TENUE)
     t(44, 1335, "Dati: Agenzia ItaliaMeteo in cooperazione con Arpae SIMC, DWD, ECMWF (CC BY 4.0, rielaborati). Rilievo: Terrain Tiles (AWS).", size=10.5, color=TENUE)
@@ -144,19 +151,22 @@ def _uno(j):
     quota = {k: v[s] for k, v in LAV["quote"][z].items()}; u = C["unita"]
     file = f"{carta}-{z}-{tipo}-{b:03d}.png"; limite = f["neve"][s].sum(0) if carta == "pioggia" and tipo != "prob" else None
     nota = "Linea tratteggiata: neve oltre 1 cm." if limite is not None else ""; per = periodo(ini, a, b, demo)
+    vento = None
+    if carta == "vento": vento = (f["u"][s].mean(0), f["v"][s].mean(0)) if tipo.endswith("h") else (None, None); nota = "Frecce: direzione media del vento." if tipo.endswith("h") else "Valori dei modelli, senza correzione con le stazioni."
     if tipo in ("tot", "prob"):
         T = R["totali"][b][carta]; so = C["soglia"]; col = [(f"{u} attesi", lambda y, x: (lambda v: "<1" if .05 <= v < .95 else f"{v:.0f}")(valore(T['media'], y, x)), 1), ("da – a", lambda y, x: f"{valore(T['basso'], y, x):.0f} – {valore(T['alto'], y, x):.0f}", 0),
                                                            (f"prob. {so} {u}", lambda y, x: f"{valore(T['prob'][so], y, x):.0f}%", 0)]
-        if tipo == "tot": arg = (T["media"], C["tot"], C["col"], u, f"{C['titolo']}: totale {b} ore")
-        else: arg = (T["prob"][so], PROB["liv"], PROB["col"], "%", f"Probabilità di almeno {so} {u} in {b} ore")
+        if tipo == "tot": arg = (T["media"], C["tot"], C["col"], u, f"Raffiche massime in {b} ore" if carta == "vento" else f"{C['titolo']}: totale {b} ore")
+        else: arg = (T["prob"][so], PROB["liv"], PROB["col"], "%", f"Probabilità di raffiche oltre {so} {u}" if carta == "vento" else f"Probabilità di almeno {so} {u} in {b} ore")
     else:
-        D = f[carta][s].sum(0); K = f[carta][:b//3].sum(0)
-        col = [(f"{u} in {b-a} ore", lambda y, x: uno(valore(D, y, x)), 1), ("dall'inizio", lambda y, x: uno(valore(K, y, x)), 0)]; arg = (D, C["fascia"], C["col"], u, f"{C['titolo']} in {b-a} ore")
-    disegna(z, *arg, per, col, quota, corse, f"{uscita}/{file}", demo, limite, nota)
+        D, K = (f[carta][x].max(0) if carta == "vento" else f[carta][x].sum(0) for x in (s, np.s_[:b//3]))
+        col = [(f"{u} in {b-a} ore", lambda y, x: uno(valore(D, y, x)), 1), ("massima finora" if carta == "vento" else "dall'inizio", lambda y, x: uno(valore(K, y, x)), 0)]; arg = (D, C["fascia"], C["col"], u, f"Raffiche massime in {b-a} ore" if carta == "vento" else f"{C['titolo']} in {b-a} ore")
+    disegna(z, *arg, per, col, quota, corse, f"{uscita}/{file}", demo, limite, nota, vento)
     return dict(zona=z, carta=carta, tipo=tipo, da=a, a=b, periodo=per, file=file)
 
 def scrivi(R, corse, ini, ore, uscita, demo=False):
     shutil.rmtree(uscita, ignore_errors=True); os.makedirs(uscita)
+    if "vento" not in R["fasce"]: CARTE.pop("vento", None)
     for z in ZONE: prepara(z)
     male = [] if demo else verifica_geografia()
     LAV.update(R=R, ini=ini, corse=corse, demo=demo, uscita=uscita, quote={z: quote_neve(z, R["fasce"]) for z in ZONE})
@@ -169,9 +179,9 @@ def scrivi(R, corse, ini, ore, uscita, demo=False):
         v = dict(nome=n, lat=a, lon=o, ogni3ore={c: [round(valore(x, a, o), 1) for x in R["fasce"][c]] for c in CARTE}, totali={})
         for b, T in R["totali"].items():
             v["totali"][b] = {c: dict(media=round(valore(T[c]["media"], a, o), 1), basso=round(valore(T[c]["basso"], a, o), 1), alto=round(valore(T[c]["alto"], a, o), 1), prob={s: round(valore(p, a, o)) for s, p in T[c]["prob"].items()},
-                                      modelli={m: round(valore(x[c], a, o), 1) for m, x in T["per_modello"].items()}) for c in CARTE}
+                                      modelli={m: round(valore(x[c], a, o), 1) for m, x in T["per_modello"].items() if c in x}) for c in CARTE}
         luoghi.append(v)
     import datetime as dt
-    ind = dict(generato=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), inizio=ini.isoformat(), ore=ore, dimostrativo=demo, rete=R["rete"], geografia_da_controllare=male, corse={k: v.isoformat() for k, v in corse.items()}, carte=elenco)
-    json.dump(dict(ind, luoghi=luoghi), open(f"{uscita}/valori.json", "w"), ensure_ascii=False); open(f"{uscita}/indice.js", "w").write("window.CARTE="+json.dumps(ind, ensure_ascii=False)+";")
+    ind = dict(generato=dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"), inizio=ini.isoformat(), ore=ore, dimostrativo=demo, rete=R["rete"], geografia_da_controllare=male, sezione=R["sezione"], corse={k: v.isoformat() for k, v in corse.items()}, carte=elenco)
+    json.dump(dict(ind, luoghi=luoghi), open(f"{uscita}/valori.json", "w"), ensure_ascii=False); open(f"{uscita}/indice.js", "w").write("window.CARTE="+json.dumps({k: v for k, v in ind.items() if k != "sezione"}, ensure_ascii=False)+";")
     shutil.copy(os.path.join(QUI, "visore.html"), uscita); print(len(elenco), "carte scritte in", uscita)
